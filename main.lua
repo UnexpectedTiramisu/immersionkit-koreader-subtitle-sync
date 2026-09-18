@@ -1,0 +1,229 @@
+local DataStorage = require("datastorage")
+local Device = require("device")
+local Dispatcher = require("dispatcher")
+local InfoMessage = require("ui/widget/infomessage")
+local Session = require("subtitlesyncsession")
+local UIManager = require("ui/uimanager")
+local WidgetContainer = require("ui/widget/container/widgetcontainer")
+local ffiUtil = require("ffi/util")
+local util = require("util")
+local _ = require("gettext")
+local T = ffiUtil.template
+
+local SubtitleSync = WidgetContainer:extend{
+    name = "subtitlesync",
+    is_doc_only = false,
+    settings_key = "subtitlesync",
+    default_settings = {
+        host = "192.168.178.24",
+        port = 12035,
+        temp_dir_name = ".subtitletmp",
+    },
+}
+
+function SubtitleSync:init()
+    self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
+    self:onDispatcherRegisterActions()
+    self.ui.menu:registerToMainMenu(self)
+
+    if self.ui.document then
+        self.session_generation = Session:claim(self, self.ui.document.file)
+    end
+end
+
+function SubtitleSync:onDispatcherRegisterActions()
+    Dispatcher:registerAction("subtitle_sync_enter", {
+        category = "none",
+        event = "EnterSubtitleSync",
+        title = _("Enter Subtitle Sync"),
+        filemanager = true,
+    })
+end
+
+function SubtitleSync:addToMainMenu(menu_items)
+    if self.ui.document then
+        if self.session_generation then
+            menu_items.subtitle_sync_handoff_test = {
+                text = _("Simulate subtitle document handoff"),
+                sorting_hint = "more_tools",
+                callback = function()
+                    self:onSimulateSubtitleDocument()
+                end,
+            }
+        end
+        return
+    end
+
+    menu_items.subtitle_sync_enter = {
+        text = _("Enter Subtitle Sync"),
+        sorting_hint = "main",
+        callback = function()
+            self:onEnterSubtitleSync()
+        end,
+    }
+
+    menu_items.subtitle_sync_settings = {
+        text = _("Subtitle Sync"),
+        sorting_hint = "network",
+        sub_item_table = {
+            {
+                text_func = function()
+                    return T(_("Server: %1:%2"), self.settings.host, self.settings.port)
+                end,
+                enabled_func = function()
+                    return false
+                end,
+            },
+        },
+    }
+end
+
+function SubtitleSync:getBundledDocumentPath(source_name, target_name)
+    local temp_dir = self:getTempDir()
+    local ok, err = util.makePath(temp_dir)
+    if not ok then
+        return nil, err
+    end
+
+    local source = ffiUtil.joinPath(self.path, source_name)
+    local target = ffiUtil.joinPath(temp_dir, target_name)
+    local copy_err = ffiUtil.copyFile(source, target)
+    if copy_err then
+        return nil, copy_err
+    end
+    return target
+end
+
+function SubtitleSync:getTempDir()
+    local home_dir = G_reader_settings:readSetting("home_dir") or Device.home_dir or DataStorage:getDataDir()
+    return ffiUtil.joinPath(home_dir, self.settings.temp_dir_name or self.default_settings.temp_dir_name)
+end
+
+function SubtitleSync:isSubtitleSyncDocument(file)
+    if not file then return false end
+
+    local current_file = G_reader_settings:readSetting("subtitlesync_current_file")
+    local real_file = ffiUtil.realpath(file) or file
+    if current_file and real_file == (ffiUtil.realpath(current_file) or current_file) then
+        return true
+    end
+
+    local temp_dir = self:getTempDir()
+    return util.stringStartsWith(real_file, ffiUtil.realpath(temp_dir) or temp_dir)
+end
+
+function SubtitleSync:getSampleDocumentPath()
+    return self:getBundledDocumentPath("sample.html", "subtitle-sync-sample.html")
+end
+
+function SubtitleSync:getHandoffDocumentPath()
+    return self:getBundledDocumentPath("handoff.html", "subtitle-sync-handoff.html")
+end
+
+function SubtitleSync:attachReaderControls()
+    if self.controls or not (self.ui and self.ui.document and self.ui.view) then return end
+    if not self.session_generation then return end
+    if not self:isSubtitleSyncDocument(self.ui.document.file) then return end
+
+    local SubtitleSyncControls = require("controls")
+    self.controls = SubtitleSyncControls:new{
+        reader_ui = self.ui,
+    }
+    self[1] = self.controls
+    self.ui.subtitle_sync_controls = self.controls
+    self.ui.view:registerViewModule("subtitlesync_controls", self.controls)
+    UIManager:setDirty(self.ui.dialog, "partial")
+end
+
+function SubtitleSync:onReaderReady()
+    self:attachReaderControls()
+end
+
+function SubtitleSync:onCloseWidget()
+    if self.controls then
+        self.controls:releaseReaderSpace()
+        if self.ui and self.ui.view and self.ui.view.view_modules then
+            self.ui.view.view_modules.subtitlesync_controls = nil
+        end
+        if self.ui then
+            self.ui.subtitle_sync_controls = nil
+        end
+        self.controls = nil
+        self[1] = nil
+    end
+
+    if self.session_generation then
+        local _, state = Session:release(self, self.session_generation)
+        if state == "ended" then
+            G_reader_settings:delSetting("subtitlesync_current_file")
+        end
+        self.session_generation = nil
+    end
+end
+
+function SubtitleSync:onEnterSubtitleSync()
+    local generation, session_err = Session:start(self, self:getTempDir())
+    if not generation then
+        UIManager:show(InfoMessage:new{
+            text = session_err or _("Could not start Subtitle Sync."),
+        })
+        return
+    end
+    self.session_generation = generation
+
+    local sample_document, err = self:getSampleDocumentPath()
+    if not sample_document then
+        Session:release(self, self.session_generation)
+        self.session_generation = nil
+        UIManager:show(InfoMessage:new{
+            text = err or _("Could not prepare sample subtitle document."),
+        })
+        return
+    end
+
+    local ok, handoff_err = Session:prepareHandoff(self, self.session_generation, sample_document)
+    if not ok then
+        Session:release(self, self.session_generation)
+        self.session_generation = nil
+        UIManager:show(InfoMessage:new{
+            text = handoff_err or _("Could not open Subtitle Sync."),
+        })
+        return
+    end
+
+    G_reader_settings:saveSetting("subtitlesync_current_file", sample_document)
+
+    local function before_open_callback()
+        self.ui.tearing_down = true
+        self.ui.dithered = nil
+        if self.ui.menu then
+            self.ui.menu:onCloseFileManagerMenu()
+        end
+    end
+    self.ui:openFile(sample_document, nil, before_open_callback)
+end
+
+function SubtitleSync:onSimulateSubtitleDocument()
+    if not Session:isOwner(self, self.session_generation) then return end
+
+    local handoff_document, err = self:getHandoffDocumentPath()
+    if not handoff_document then
+        UIManager:show(InfoMessage:new{
+            text = err or _("Could not prepare the handoff test document."),
+        })
+        return
+    end
+
+    local ok, handoff_err = Session:prepareHandoff(self, self.session_generation, handoff_document)
+    if not ok then
+        UIManager:show(InfoMessage:new{
+            text = handoff_err or _("Could not transfer the Subtitle Sync session."),
+        })
+        return
+    end
+
+    G_reader_settings:saveSetting("subtitlesync_current_file", handoff_document)
+    self.ui:switchDocument(handoff_document, true)
+end
+
+return SubtitleSync

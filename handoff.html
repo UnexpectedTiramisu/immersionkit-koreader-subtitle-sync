@@ -1,0 +1,33 @@
+<!doctype html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Subtitle Sync Handoff Test</title>
+  <style>
+    body {
+      font-family: serif;
+      line-height: 1.45;
+      margin: 1.4em;
+    }
+
+    h1 {
+      font-size: 1.4em;
+      margin-bottom: 1em;
+    }
+
+    .subtitle {
+      border-top: 1px solid #999;
+      margin: 1.1em 0;
+      padding-top: 0.8em;
+    }
+  </style>
+</head>
+<body>
+  <h1>Document handoff succeeded</h1>
+  <p>This bundled document simulates a downloaded subtitle file.</p>
+
+  <div id="subtitle-1" class="subtitle" data-index="1"><p>The logical Subtitle Sync session survived the document switch.</p></div>
+  <div id="subtitle-2" class="subtitle" data-index="2"><p>The reader controls should still be visible below this document.</p></div>
+  <div id="subtitle-3" class="subtitle" data-index="3"><p>Leaving the reader should now end the session and clear its temporary files.</p></div>
+</body>
+</html>
