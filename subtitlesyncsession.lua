@@ -60,6 +60,8 @@ function SubtitleSyncSession:start(owner, temp_dir)
         temp_dir = normalizedPath(temp_dir),
         current_file = nil,
         pending_file = nil,
+        last_state_key = nil,
+        last_error_key = nil,
     }
     return self._active.generation
 end
@@ -98,6 +100,29 @@ function SubtitleSyncSession:guard(generation, callback)
             return callback(...)
         end
     end
+end
+
+function SubtitleSyncSession:acceptReport(owner, generation, report_type, key)
+    local active = self._active
+    if not active or active.owner ~= owner or active.generation ~= generation then
+        return false
+    end
+
+    local field
+    if report_type == "state" then
+        field = "last_state_key"
+    elseif report_type == "error" then
+        field = "last_error_key"
+    else
+        return false
+    end
+
+    if active[field] == key then return false end
+    active[field] = key
+    if report_type == "state" and key == "connected" then
+        active.last_error_key = nil
+    end
+    return true
 end
 
 function SubtitleSyncSession:release(owner, generation)

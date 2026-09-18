@@ -3,6 +3,7 @@ local Device = require("device")
 local Dispatcher = require("dispatcher")
 local InfoMessage = require("ui/widget/infomessage")
 local Session = require("subtitlesyncsession")
+local Status = require("subtitlesyncstatus")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffiUtil = require("ffi/util")
@@ -137,6 +138,14 @@ end
 
 function SubtitleSync:onReaderReady()
     self:attachReaderControls()
+    if not self.session_generation then return end
+
+    local filename = ffiUtil.basename(self.ui.document.file)
+    if filename == "subtitle-sync-sample.html" then
+        Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
+    elseif filename == "subtitle-sync-handoff.html" then
+        Status:state(self, self.session_generation, "document_opened", _("Subtitle document opened."))
+    end
 end
 
 function SubtitleSync:onCloseWidget()
@@ -173,21 +182,19 @@ function SubtitleSync:onEnterSubtitleSync()
 
     local sample_document, err = self:getSampleDocumentPath()
     if not sample_document then
+        local message = err or _("Could not prepare the welcome document.")
+        Status:error(self, self.session_generation, "welcome_document", message)
         Session:release(self, self.session_generation)
         self.session_generation = nil
-        UIManager:show(InfoMessage:new{
-            text = err or _("Could not prepare sample subtitle document."),
-        })
         return
     end
 
     local ok, handoff_err = Session:prepareHandoff(self, self.session_generation, sample_document)
     if not ok then
+        local message = handoff_err or _("Could not open Subtitle Sync.")
+        Status:error(self, self.session_generation, "welcome_handoff", message)
         Session:release(self, self.session_generation)
         self.session_generation = nil
-        UIManager:show(InfoMessage:new{
-            text = handoff_err or _("Could not open Subtitle Sync."),
-        })
         return
     end
 
@@ -208,17 +215,15 @@ function SubtitleSync:onSimulateSubtitleDocument()
 
     local handoff_document, err = self:getHandoffDocumentPath()
     if not handoff_document then
-        UIManager:show(InfoMessage:new{
-            text = err or _("Could not prepare the handoff test document."),
-        })
+        local message = err or _("Could not prepare the handoff test document.")
+        Status:error(self, self.session_generation, "handoff_document", message)
         return
     end
 
     local ok, handoff_err = Session:prepareHandoff(self, self.session_generation, handoff_document)
     if not ok then
-        UIManager:show(InfoMessage:new{
-            text = handoff_err or _("Could not transfer the Subtitle Sync session."),
-        })
+        local message = handoff_err or _("Could not transfer the Subtitle Sync session.")
+        Status:error(self, self.session_generation, "handoff_session", message)
         return
     end
 
