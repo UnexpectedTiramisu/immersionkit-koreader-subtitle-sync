@@ -73,7 +73,8 @@ function SubtitleSyncSession:start(owner, temp_dir)
         displayed_document_id = nil,
         pending_document_id = nil,
         downloading_document_id = nil,
-        pending_sync = nil,
+        pending_syncs = {},
+        cue_caches = {},
         last_state_key = nil,
         last_error_key = nil,
     }
@@ -113,6 +114,12 @@ function SubtitleSyncSession:claim(owner, file)
     active.displayed_document_id = active.pending_document_id
     active.pending_file = nil
     active.pending_document_id = nil
+    for document_id in pairs(active.pending_syncs) do
+        if document_id ~= active.displayed_document_id
+            and document_id ~= active.target_document_id then
+            active.pending_syncs[document_id] = nil
+        end
+    end
     return active.generation
 end
 
@@ -159,9 +166,13 @@ function SubtitleSyncSession:beginDocument(owner, generation, document_id)
     end
 
     if active.target_document_id ~= document_id then
+        for pending_document_id in pairs(active.pending_syncs) do
+            if pending_document_id ~= active.displayed_document_id then
+                active.pending_syncs[pending_document_id] = nil
+            end
+        end
         active.target_document_id = document_id
         active.downloading_document_id = nil
-        active.pending_sync = nil
         active.document_revision = active.document_revision + 1
     end
 
@@ -217,15 +228,39 @@ end
 function SubtitleSyncSession:recordSync(generation, event)
     local active = self._active
     if not active or active.generation ~= generation then return false end
-    if event.documentId ~= active.target_document_id then return false end
-    active.pending_sync = event
+    if event.documentId ~= active.target_document_id
+        and event.documentId ~= active.displayed_document_id then
+        return false
+    end
+    active.pending_syncs[event.documentId] = event
     return true
 end
 
 function SubtitleSyncSession:getPendingSync(owner, generation, document_id)
     if not self:isOwner(owner, generation) then return nil end
-    local event = self._active.pending_sync
-    if event and event.documentId == document_id then return event end
+    return self._active.pending_syncs[document_id]
+end
+
+function SubtitleSyncSession:takePendingSync(owner, generation, document_id)
+    local event = self:getPendingSync(owner, generation, document_id)
+    if event then self._active.pending_syncs[document_id] = nil end
+    return event
+end
+
+function SubtitleSyncSession:setCueCache(owner, generation, document_id, cache)
+    if not self:isOwner(owner, generation) then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+    if self._active.documents[document_id] == nil then
+        return nil, "Subtitle Sync document is not cached"
+    end
+    self._active.cue_caches[document_id] = cache
+    return true
+end
+
+function SubtitleSyncSession:getCueCache(owner, generation, document_id)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.cue_caches[document_id]
 end
 
 function SubtitleSyncSession:guard(generation, callback)

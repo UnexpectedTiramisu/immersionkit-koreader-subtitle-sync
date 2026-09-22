@@ -142,11 +142,15 @@ function SubtitleSync:onReaderReady()
     if not self.session_generation then return end
 
     local filename = ffiUtil.basename(self.ui.document.file)
+    local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
     if filename == "subtitle-sync-sample.html" then
         Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
     elseif filename == "subtitle-sync-handoff.html"
-        or Session:getDisplayedDocumentId(self, self.session_generation) then
+        or document_id then
         Status:state(self, self.session_generation, "document_opened", _("Subtitle document opened."))
+    end
+    if document_id then
+        self:prepareSubtitleNavigation(document_id)
     end
     self:ensureConnection()
 end
@@ -186,12 +190,82 @@ function SubtitleSync:onSubtitleSyncServerEvent(event)
     elseif event.type == "subtitle_available" or event.type == "state" then
         self:onSubtitleDocumentAvailable(event)
     elseif event.type == "sync" then
-        Session:recordSync(self.session_generation, event)
+        if Session:recordSync(self.session_generation, event) then
+            self:applyPendingSubtitleSync(event.documentId)
+        end
     elseif event.type == "error" then
         Status:error(self, self.session_generation, "server_" .. event.message, event.message)
     else
         logger.info("SubtitleSync: received server event", event.type, event.documentId)
     end
+end
+
+function SubtitleSync:getSubtitleNavigation()
+    if self.subtitle_navigation then return self.subtitle_navigation end
+    local SubtitleSyncNavigation = require("subtitlesyncnavigation")
+    self.subtitle_navigation = SubtitleSyncNavigation:new{
+        document = self.ui.document,
+        file = self.ui.document.file,
+        reader_ui = self.ui,
+    }
+    return self.subtitle_navigation
+end
+
+function SubtitleSync:prepareSubtitleNavigation(document_id)
+    local navigation = self:getSubtitleNavigation()
+    local cache = Session:getCueCache(self, self.session_generation, document_id)
+    if not cache then
+        local discovered, discover_err = navigation:discover()
+        if not discovered then
+            Status:error(self, self.session_generation, "anchor_discovery",
+                T(_("Could not read subtitle anchors: %1"), discover_err))
+            return
+        end
+        local stored, store_err = Session:setCueCache(
+            self, self.session_generation, document_id, discovered)
+        if not stored then
+            logger.dbg("SubtitleSync: discarded stale anchor discovery:", store_err)
+            return
+        end
+        cache = discovered
+    end
+
+    local resolved, resolve_err = navigation:resolveLocations(cache)
+    if not resolved then
+        Status:error(self, self.session_generation, "anchor_locations",
+            T(_("Could not locate subtitle anchors: %1"), resolve_err))
+        return
+    end
+    self:applyPendingSubtitleSync(document_id)
+end
+
+function SubtitleSync:applyPendingSubtitleSync(document_id)
+    if not Session:isDocumentDisplayed(self, self.session_generation, document_id) then return end
+    local cache = Session:getCueCache(self, self.session_generation, document_id)
+    if not cache or not cache.locations_valid then return end
+
+    local event = Session:takePendingSync(self, self.session_generation, document_id)
+    if not event then return end
+    local navigated, navigation_err = self:getSubtitleNavigation():navigate(
+        cache, event.subtitleIndex)
+    if not navigated then
+        Status:error(self, self.session_generation, "subtitle_index_" .. event.subtitleIndex,
+            T(_("Could not locate subtitle %1: %2"), event.subtitleIndex, navigation_err))
+    end
+end
+
+function SubtitleSync:onSetDimensions()
+    if not self.session_generation then return end
+    local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
+    if not document_id then return end
+    local cache = Session:getCueCache(self, self.session_generation, document_id)
+    if cache then self:getSubtitleNavigation():invalidateLocations(cache) end
+end
+
+function SubtitleSync:onDocumentRerendered()
+    if not self.session_generation then return end
+    local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
+    if document_id then self:prepareSubtitleNavigation(document_id) end
 end
 
 function SubtitleSync:openSubtitleDocument(document_id, file)
@@ -222,6 +296,8 @@ function SubtitleSync:onSubtitleDocumentAvailable(event)
         local opened, open_err = self:openSubtitleDocument(event.documentId, value)
         if not opened then
             Status:error(self, self.session_generation, "document_handoff", open_err)
+        else
+            self:applyPendingSubtitleSync(event.documentId)
         end
         return
     end
