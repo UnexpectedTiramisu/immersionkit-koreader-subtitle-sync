@@ -243,4 +243,9 @@ function SubtitleSyncProtocol:getOutgoingCount()
     return #self.outgoing
 end
 
+function SubtitleSyncProtocol:resetTransport()
+    self.receive_buffer = ""
+    self.outgoing = {}
+end
+
 return SubtitleSyncProtocol

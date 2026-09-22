@@ -37,6 +37,12 @@ function SubtitleSyncSession:_finishActive()
     if not active then return true end
 
     self._active = nil
+    if active.connection then
+        local stopped, stop_err = pcall(active.connection.stop, active.connection)
+        if not stopped then
+            logger.warn("SubtitleSyncSession: failed to stop connection:", stop_err)
+        end
+    end
     local ok, err = cleanTempDir(active.temp_dir)
     if not ok then
         logger.warn("SubtitleSyncSession: failed to clean temporary directory:", err)
@@ -60,6 +66,7 @@ function SubtitleSyncSession:start(owner, temp_dir)
         temp_dir = normalizedPath(temp_dir),
         current_file = nil,
         pending_file = nil,
+        connection = nil,
         last_state_key = nil,
         last_error_key = nil,
     }
@@ -91,6 +98,35 @@ function SubtitleSyncSession:isOwner(owner, generation)
     return active ~= nil
         and active.owner == owner
         and active.generation == generation
+end
+
+function SubtitleSyncSession:setConnection(owner, generation, connection)
+    local active = self._active
+    if not active or active.owner ~= owner or active.generation ~= generation then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+    if active.connection and active.connection ~= connection then
+        return nil, "Subtitle Sync session already has a connection"
+    end
+    active.connection = connection
+    return true
+end
+
+function SubtitleSyncSession:getConnection(owner, generation)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.connection
+end
+
+function SubtitleSyncSession:isConnection(generation, connection)
+    local active = self._active
+    return active ~= nil
+        and active.generation == generation
+        and active.connection == connection
+end
+
+function SubtitleSyncSession:getConnectionOwner(generation, connection)
+    if not self:isConnection(generation, connection) then return nil end
+    return self._active.owner
 end
 
 function SubtitleSyncSession:guard(generation, callback)

@@ -7,6 +7,7 @@ local Status = require("subtitlesyncstatus")
 local UIManager = require("ui/uimanager")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 local ffiUtil = require("ffi/util")
+local logger = require("logger")
 local util = require("util")
 local _ = require("gettext")
 local T = ffiUtil.template
@@ -146,6 +147,66 @@ function SubtitleSync:onReaderReady()
     elseif filename == "subtitle-sync-handoff.html" then
         Status:state(self, self.session_generation, "document_opened", _("Subtitle document opened."))
     end
+    self:ensureConnection()
+end
+
+function SubtitleSync:getConnection()
+    if not self.session_generation then return nil end
+    return Session:getConnection(self, self.session_generation)
+end
+
+function SubtitleSync:ensureConnection()
+    local connection = self:getConnection()
+    if connection then
+        connection:ownerChanged()
+        return connection
+    end
+
+    local SubtitleSyncConnection = require("subtitlesyncconnection")
+    connection = SubtitleSyncConnection:new{
+        host = self.settings.host,
+        port = self.settings.port,
+        generation = self.session_generation,
+    }
+    local ok, err = Session:setConnection(self, self.session_generation, connection)
+    if not ok then
+        Status:error(self, self.session_generation, "connection_owner", err)
+        return nil
+    end
+    connection:start()
+    return connection
+end
+
+function SubtitleSync:onSubtitleSyncServerEvent(event)
+    if not Session:isOwner(self, self.session_generation) then return end
+
+    if event.type == "wait_on_load" then
+        Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
+    elseif event.type == "error" then
+        Status:error(self, self.session_generation, "server_" .. event.message, event.message)
+    else
+        logger.info("SubtitleSync: received server event", event.type, event.documentId)
+    end
+end
+
+function SubtitleSync:onNetworkDisconnected()
+    local connection = self:getConnection()
+    if connection then connection:onNetworkDisconnected() end
+end
+
+function SubtitleSync:onNetworkConnected()
+    local connection = self:getConnection()
+    if connection then connection:onNetworkConnected() end
+end
+
+function SubtitleSync:onSuspend()
+    local connection = self:getConnection()
+    if connection then connection:onSuspend() end
+end
+
+function SubtitleSync:onResume()
+    local connection = self:getConnection()
+    if connection then connection:onResume() end
 end
 
 function SubtitleSync:onCloseWidget()
