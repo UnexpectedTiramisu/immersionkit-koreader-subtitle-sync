@@ -144,7 +144,8 @@ function SubtitleSync:onReaderReady()
     local filename = ffiUtil.basename(self.ui.document.file)
     if filename == "subtitle-sync-sample.html" then
         Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
-    elseif filename == "subtitle-sync-handoff.html" then
+    elseif filename == "subtitle-sync-handoff.html"
+        or Session:getDisplayedDocumentId(self, self.session_generation) then
         Status:state(self, self.session_generation, "document_opened", _("Subtitle document opened."))
     end
     self:ensureConnection()
@@ -182,10 +183,75 @@ function SubtitleSync:onSubtitleSyncServerEvent(event)
 
     if event.type == "wait_on_load" then
         Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
+    elseif event.type == "subtitle_available" or event.type == "state" then
+        self:onSubtitleDocumentAvailable(event)
+    elseif event.type == "sync" then
+        Session:recordSync(self.session_generation, event)
     elseif event.type == "error" then
         Status:error(self, self.session_generation, "server_" .. event.message, event.message)
     else
         logger.info("SubtitleSync: received server event", event.type, event.documentId)
+    end
+end
+
+function SubtitleSync:openSubtitleDocument(document_id, file)
+    if Session:isDocumentDisplayed(self, self.session_generation, document_id) then return true end
+
+    local ok, err = Session:prepareDocumentHandoff(
+        self, self.session_generation, document_id, file)
+    if not ok then return nil, err end
+
+    G_reader_settings:saveSetting("subtitlesync_current_file", file)
+    self.ui:switchDocument(file, true)
+    return true
+end
+
+function SubtitleSync:onSubtitleDocumentAvailable(event)
+    local action, value = Session:beginDocument(
+        self, self.session_generation, event.documentId)
+    if not action then
+        Status:error(self, self.session_generation, "document_session", value)
+        return
+    end
+
+    if event.type == "state" then
+        Session:recordSync(self.session_generation, event)
+    end
+    if action == "pending" then return end
+    if action == "cached" then
+        local opened, open_err = self:openSubtitleDocument(event.documentId, value)
+        if not opened then
+            Status:error(self, self.session_generation, "document_handoff", open_err)
+        end
+        return
+    end
+
+    local revision = value
+    Status:state(self, self.session_generation, "downloading", _("Downloading subtitles…"))
+    local SubtitleSyncDownload = require("subtitlesyncdownload")
+    local downloader = SubtitleSyncDownload:new{
+        temp_dir = self:getTempDir(),
+    }
+    local file, download_err = downloader:download(event.documentId, event.url)
+    if not file then
+        Session:failDocument(self, self.session_generation, event.documentId, revision)
+        Status:error(self, self.session_generation,
+            "download_" .. event.documentId,
+            T(_("Could not download subtitles: %1"), download_err))
+        return
+    end
+
+    local accepted, stale_err = Session:finishDocument(
+        self, self.session_generation, event.documentId, revision, file)
+    if not accepted then
+        os.remove(file)
+        logger.dbg("SubtitleSync: discarded stale subtitle download:", stale_err)
+        return
+    end
+
+    local opened, open_err = self:openSubtitleDocument(event.documentId, file)
+    if not opened then
+        Status:error(self, self.session_generation, "document_handoff", open_err)
     end
 end
 

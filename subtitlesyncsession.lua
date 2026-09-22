@@ -67,6 +67,13 @@ function SubtitleSyncSession:start(owner, temp_dir)
         current_file = nil,
         pending_file = nil,
         connection = nil,
+        documents = {},
+        document_revision = 0,
+        target_document_id = nil,
+        displayed_document_id = nil,
+        pending_document_id = nil,
+        downloading_document_id = nil,
+        pending_sync = nil,
         last_state_key = nil,
         last_error_key = nil,
     }
@@ -79,6 +86,20 @@ function SubtitleSyncSession:prepareHandoff(owner, generation, file)
         return nil, "Subtitle Sync session ownership changed"
     end
     active.pending_file = normalizedPath(file)
+    active.pending_document_id = nil
+    return true
+end
+
+function SubtitleSyncSession:prepareDocumentHandoff(owner, generation, document_id, file)
+    local active = self._active
+    if not active or active.owner ~= owner or active.generation ~= generation then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+    if active.target_document_id ~= document_id or active.documents[document_id] ~= normalizedPath(file) then
+        return nil, "Subtitle Sync document was superseded"
+    end
+    active.pending_file = normalizedPath(file)
+    active.pending_document_id = document_id
     return true
 end
 
@@ -89,7 +110,9 @@ function SubtitleSyncSession:claim(owner, file)
 
     active.owner = owner
     active.current_file = active.pending_file
+    active.displayed_document_id = active.pending_document_id
     active.pending_file = nil
+    active.pending_document_id = nil
     return active.generation
 end
 
@@ -127,6 +150,82 @@ end
 function SubtitleSyncSession:getConnectionOwner(generation, connection)
     if not self:isConnection(generation, connection) then return nil end
     return self._active.owner
+end
+
+function SubtitleSyncSession:beginDocument(owner, generation, document_id)
+    local active = self._active
+    if not active or active.owner ~= owner or active.generation ~= generation then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+
+    if active.target_document_id ~= document_id then
+        active.target_document_id = document_id
+        active.downloading_document_id = nil
+        active.pending_sync = nil
+        active.document_revision = active.document_revision + 1
+    end
+
+    local cached_path = active.documents[document_id]
+    if cached_path then
+        return "cached", cached_path
+    end
+    if active.downloading_document_id == document_id then
+        return "pending"
+    end
+
+    active.document_revision = active.document_revision + 1
+    active.downloading_document_id = document_id
+    return "download", active.document_revision
+end
+
+function SubtitleSyncSession:isDocumentCurrent(owner, generation, document_id, revision)
+    local active = self._active
+    return active ~= nil
+        and active.owner == owner
+        and active.generation == generation
+        and active.target_document_id == document_id
+        and active.downloading_document_id == document_id
+        and active.document_revision == revision
+end
+
+function SubtitleSyncSession:finishDocument(owner, generation, document_id, revision, file)
+    if not self:isDocumentCurrent(owner, generation, document_id, revision) then
+        return nil, "Subtitle Sync document was superseded"
+    end
+    local active = self._active
+    active.downloading_document_id = nil
+    active.documents[document_id] = normalizedPath(file)
+    return true
+end
+
+function SubtitleSyncSession:failDocument(owner, generation, document_id, revision)
+    if not self:isDocumentCurrent(owner, generation, document_id, revision) then return false end
+    self._active.downloading_document_id = nil
+    return true
+end
+
+function SubtitleSyncSession:isDocumentDisplayed(owner, generation, document_id)
+    return self:isOwner(owner, generation)
+        and self._active.displayed_document_id == document_id
+end
+
+function SubtitleSyncSession:getDisplayedDocumentId(owner, generation)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.displayed_document_id
+end
+
+function SubtitleSyncSession:recordSync(generation, event)
+    local active = self._active
+    if not active or active.generation ~= generation then return false end
+    if event.documentId ~= active.target_document_id then return false end
+    active.pending_sync = event
+    return true
+end
+
+function SubtitleSyncSession:getPendingSync(owner, generation, document_id)
+    if not self:isOwner(owner, generation) then return nil end
+    local event = self._active.pending_sync
+    if event and event.documentId == document_id then return event end
 end
 
 function SubtitleSyncSession:guard(generation, callback)

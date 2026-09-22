@@ -201,6 +201,8 @@ function SubtitleSyncConnection:_dispatchEvent(event)
     local owner = self:_owner()
     if owner and owner.onSubtitleSyncServerEvent then
         owner:onSubtitleSyncServerEvent(event)
+    elseif event.type == "sync" and self.session:recordSync(self.generation, event) then
+        logger.dbg("SubtitleSyncConnection: retained sync during document handoff")
     else
         logger.dbg("SubtitleSyncConnection: received", event.type)
     end
