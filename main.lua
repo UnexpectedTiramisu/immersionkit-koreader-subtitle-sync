@@ -24,6 +24,7 @@ local SubtitleSync = WidgetContainer:extend{
 }
 
 function SubtitleSync:init()
+    self.is_closing = false
     self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
@@ -130,6 +131,15 @@ function SubtitleSync:attachReaderControls()
     local SubtitleSyncControls = require("controls")
     self.controls = SubtitleSyncControls:new{
         reader_ui = self.ui,
+        on_back = function()
+            self:onSubtitleControlSeek(-1)
+        end,
+        on_play_pause = function()
+            self:onSubtitleControlPlayPause()
+        end,
+        on_forward = function()
+            self:onSubtitleControlSeek(1)
+        end,
     }
     self[1] = self.controls
     self.ui.subtitle_sync_controls = self.controls
@@ -152,7 +162,9 @@ function SubtitleSync:onReaderReady()
     if document_id then
         self:prepareSubtitleNavigation(document_id)
     end
+    self:updateSubtitleControls()
     self:ensureConnection()
+    self:reconcileDictionaryWindows()
 end
 
 function SubtitleSync:getConnection()
@@ -182,15 +194,124 @@ function SubtitleSync:ensureConnection()
     return connection
 end
 
+function SubtitleSync:isActiveSubtitleReader()
+    return not self.is_closing
+        and self.ui
+        and self.ui.document
+        and self.session_generation
+        and Session:isOwner(self, self.session_generation)
+        and self:isSubtitleSyncDocument(self.ui.document.file)
+end
+
+function SubtitleSync:sendDictionaryPlaybackCommand(command)
+    if not command or command == false then return command ~= nil end
+    local connection = self:getConnection()
+    if not connection then return false end
+    local queued, queue_err = connection:queueCommand(command)
+    if not queued then
+        Status:error(self, self.session_generation,
+            "dictionary_" .. command,
+            T(_("Could not send dictionary %1 command: %2"), command, queue_err))
+        return false
+    end
+    return true
+end
+
+function SubtitleSync:sendSubtitleCommand(command, argument)
+    local connection = self:getConnection()
+    if not connection then return false end
+    local queued, queue_err = connection:queueCommand(command, argument)
+    if not queued then
+        Status:error(self, self.session_generation,
+            "control_" .. command,
+            T(_("Could not send %1 command: %2"), command, queue_err))
+        return false
+    end
+    return true
+end
+
+function SubtitleSync:updateSubtitleControls()
+    if not self.controls or not self.session_generation then return end
+    local displayed_id = Session:getDisplayedDocumentId(self, self.session_generation)
+    local target_id = Session:getTargetDocumentId(self, self.session_generation)
+    local state = displayed_id
+        and Session:getPlaybackState(self, self.session_generation, displayed_id)
+    local cache = displayed_id
+        and Session:getCueCache(self, self.session_generation, displayed_id)
+    local ready = displayed_id ~= nil
+        and displayed_id == target_id
+        and state ~= nil
+        and cache ~= nil
+        and cache.locations_valid == true
+    local navigation = ready and self:getSubtitleNavigation() or nil
+    self.controls:setPlaybackState{
+        ready = ready,
+        paused = state and state.paused,
+        can_back = navigation
+            and navigation:getAdjacentCue(cache, state.subtitleIndex, -1) ~= nil,
+        can_forward = navigation
+            and navigation:getAdjacentCue(cache, state.subtitleIndex, 1) ~= nil,
+    }
+end
+
+function SubtitleSync:onSubtitleControlPlayPause()
+    local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
+    if document_id ~= Session:getTargetDocumentId(self, self.session_generation) then return end
+    local state = Session:getPlaybackState(self, self.session_generation, document_id)
+    if not state or type(state.paused) ~= "boolean" then return end
+    self:sendSubtitleCommand(state.paused and "play" or "pause")
+end
+
+function SubtitleSync:onSubtitleControlSeek(direction)
+    local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
+    if document_id ~= Session:getTargetDocumentId(self, self.session_generation) then return end
+    local state = Session:getPlaybackState(self, self.session_generation, document_id)
+    local cache = Session:getCueCache(self, self.session_generation, document_id)
+    if not state or not cache or not cache.locations_valid then return end
+    local cue = self:getSubtitleNavigation():getAdjacentCue(
+        cache, state.subtitleIndex, direction)
+    if cue then self:sendSubtitleCommand("seek", cue.index) end
+end
+
+function SubtitleSync:updateDictionaryWindows(window_count, allow_play)
+    if not self:isActiveSubtitleReader() then return false end
+    local command, update_err = Session:updateDictionaryWindowCount(
+        self, self.session_generation, window_count, allow_play)
+    if command == nil then
+        logger.warn("SubtitleSync: could not update dictionary state:", update_err)
+        return false
+    end
+    return self:sendDictionaryPlaybackCommand(command)
+end
+
+function SubtitleSync:reconcileDictionaryWindows()
+    if not self:isActiveSubtitleReader() then return false end
+    local DictQuickLookup = require("ui/widget/dictquicklookup")
+    return self:updateDictionaryWindows(
+        DictQuickLookup:getDictionaryWindowCount(), true)
+end
+
+function SubtitleSync:onDictionaryWindowOpened(_, window_count)
+    self:updateDictionaryWindows(window_count, false)
+end
+
+function SubtitleSync:onDictionaryWindowClosed(_, window_count)
+    local allow_play = not self.is_closing
+        and self.ui
+        and not self.ui.tearing_down
+    self:updateDictionaryWindows(window_count, allow_play)
+end
+
 function SubtitleSync:onSubtitleSyncServerEvent(event)
     if not Session:isOwner(self, self.session_generation) then return end
 
     if event.type == "wait_on_load" then
-        Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
+        self:onSubtitleWaitOnLoad()
     elseif event.type == "subtitle_available" or event.type == "state" then
         self:onSubtitleDocumentAvailable(event)
     elseif event.type == "sync" then
         if Session:recordSync(self.session_generation, event) then
+            self:updateSubtitleControls()
             self:applyPendingSubtitleSync(event.documentId)
         end
     elseif event.type == "error" then
@@ -198,6 +319,31 @@ function SubtitleSync:onSubtitleSyncServerEvent(event)
     else
         logger.info("SubtitleSync: received server event", event.type, event.documentId)
     end
+end
+
+function SubtitleSync:onSubtitleWaitOnLoad()
+    local reset, reset_err = Session:beginWaiting(self, self.session_generation)
+    if not reset then
+        Status:error(self, self.session_generation, "waiting_session", reset_err)
+        return
+    end
+    self:updateSubtitleControls()
+    Status:state(self, self.session_generation, "waiting", _("Waiting for subtitles…"))
+    if ffiUtil.basename(self.ui.document.file) == "subtitle-sync-sample.html" then return end
+
+    local sample_document, sample_err = self:getSampleDocumentPath()
+    if not sample_document then
+        Status:error(self, self.session_generation, "welcome_document", sample_err)
+        return
+    end
+    local prepared, handoff_err = Session:prepareHandoff(
+        self, self.session_generation, sample_document)
+    if not prepared then
+        Status:error(self, self.session_generation, "welcome_handoff", handoff_err)
+        return
+    end
+    G_reader_settings:saveSetting("subtitlesync_current_file", sample_document)
+    self.ui:switchDocument(sample_document, true)
 end
 
 function SubtitleSync:getSubtitleNavigation()
@@ -236,6 +382,7 @@ function SubtitleSync:prepareSubtitleNavigation(document_id)
             T(_("Could not locate subtitle anchors: %1"), resolve_err))
         return
     end
+    self:updateSubtitleControls()
     self:applyPendingSubtitleSync(document_id)
 end
 
@@ -259,7 +406,13 @@ function SubtitleSync:onSetDimensions()
     local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
     if not document_id then return end
     local cache = Session:getCueCache(self, self.session_generation, document_id)
-    if cache then self:getSubtitleNavigation():invalidateLocations(cache) end
+    if cache then
+        self:getSubtitleNavigation():invalidateLocations(cache)
+        -- The control strip reapplies its CREngine margin during the same
+        -- SetDimensions event. Resolve against that final layout even when its
+        -- rerender completed before this plugin handler was reached.
+        self:prepareSubtitleNavigation(document_id)
+    end
 end
 
 function SubtitleSync:onDocumentRerendered()
@@ -291,6 +444,7 @@ function SubtitleSync:onSubtitleDocumentAvailable(event)
     if event.type == "state" then
         Session:recordSync(self.session_generation, event)
     end
+    self:updateSubtitleControls()
     if action == "pending" then return end
     if action == "cached" then
         local opened, open_err = self:openSubtitleDocument(event.documentId, value)
@@ -352,6 +506,7 @@ function SubtitleSync:onResume()
 end
 
 function SubtitleSync:onCloseWidget()
+    self.is_closing = true
     if self.controls then
         self.controls:releaseReaderSpace()
         if self.ui and self.ui.view and self.ui.view.view_modules then

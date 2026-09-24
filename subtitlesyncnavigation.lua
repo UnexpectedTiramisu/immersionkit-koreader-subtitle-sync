@@ -79,6 +79,7 @@ function SubtitleSyncNavigation:discover()
 
         local cue = {
             index = index,
+            order = #cache.cues + 1,
             anchor = anchor,
             xpointer = xpointer,
         }
@@ -87,6 +88,13 @@ function SubtitleSyncNavigation:discover()
         seen_anchors[anchor] = true
     end
     return cache
+end
+
+function SubtitleSyncNavigation:getAdjacentCue(cache, subtitle_index, direction)
+    if not cache or (direction ~= -1 and direction ~= 1) then return nil end
+    local cue = cache.by_index[subtitle_index]
+    if not cue then return nil end
+    return cache.cues[cue.order + direction]
 end
 
 function SubtitleSyncNavigation:resolveLocations(cache)

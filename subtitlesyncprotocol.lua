@@ -31,6 +31,12 @@ local function isNonNegativeInteger(value)
         and value == math.floor(value)
 end
 
+local function isSubtitleIndex(value)
+    return type(value) == "number"
+        and value >= -1
+        and value == math.floor(value)
+end
+
 local validators = {
     wait_on_load = function()
         return true
@@ -51,8 +57,8 @@ local validators = {
         if not isNonEmptyString(event.url) then
             return nil, "url must be a non-empty string"
         end
-        if not isNonNegativeInteger(event.subtitleIndex) then
-            return nil, "subtitleIndex must be a non-negative integer"
+        if not isSubtitleIndex(event.subtitleIndex) then
+            return nil, "subtitleIndex must be an integer of -1 or greater"
         end
         if not isNonNegativeInteger(event.currentTimeMs) then
             return nil, "currentTimeMs must be a non-negative integer"
@@ -66,11 +72,14 @@ local validators = {
         if not isNonEmptyString(event.documentId) then
             return nil, "documentId must be a non-empty string"
         end
-        if not isNonNegativeInteger(event.subtitleIndex) then
-            return nil, "subtitleIndex must be a non-negative integer"
+        if not isSubtitleIndex(event.subtitleIndex) then
+            return nil, "subtitleIndex must be an integer of -1 or greater"
         end
         if not isNonNegativeInteger(event.currentTimeMs) then
             return nil, "currentTimeMs must be a non-negative integer"
+        end
+        if type(event.paused) ~= "boolean" then
+            return nil, "paused must be a boolean"
         end
         return true
     end,

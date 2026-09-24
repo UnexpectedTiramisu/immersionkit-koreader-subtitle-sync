@@ -15,8 +15,15 @@ local Screen = Device.screen
 local SubtitleSyncControls = InputContainer:extend{
     name = "subtitlesync_controls",
     reader_ui = nil,
-    is_playing = false,
+    paused = nil,
+    can_back = false,
+    can_forward = false,
+    playback_ready = false,
+    on_back = nil,
+    on_play_pause = nil,
+    on_forward = nil,
     height = nil,
+    space_reserved = false,
 }
 
 function SubtitleSyncControls:init()
@@ -27,6 +34,9 @@ function SubtitleSyncControls:init()
 end
 
 function SubtitleSyncControls:buildButtons()
+    if self.button_group then
+        self.button_group:free()
+    end
     local button_width = math.floor(Screen:getWidth() / 5)
     local button_height = self.height - 2 * Size.padding.small
 
@@ -35,7 +45,7 @@ function SubtitleSyncControls:buildButtons()
         width = button_width,
         height = button_height,
         callback = function()
-            self.reader_ui:handleEvent(Event:new("GotoViewRel", -1))
+            if self.on_back then self.on_back() end
         end,
     }
 
@@ -44,7 +54,7 @@ function SubtitleSyncControls:buildButtons()
         width = button_width,
         height = button_height,
         callback = function()
-            self:onTogglePlayPause()
+            if self.on_play_pause then self.on_play_pause() end
         end,
     }
 
@@ -53,7 +63,7 @@ function SubtitleSyncControls:buildButtons()
         width = button_width,
         height = button_height,
         callback = function()
-            self.reader_ui:handleEvent(Event:new("GotoViewRel", 1))
+            if self.on_forward then self.on_forward() end
         end,
     }
 
@@ -67,63 +77,130 @@ function SubtitleSyncControls:buildButtons()
         HorizontalSpan:new{ width = Size.padding.large },
     }
     self[1] = self.button_group
+    self:applyPlaybackState(false)
+end
+
+function SubtitleSyncControls:getFooterHeight()
+    local view = self.reader_ui and self.reader_ui.view
+    if view and view.footer_visible and view.footer then
+        return view.footer:getHeight()
+    end
+    return 0
 end
 
 function SubtitleSyncControls:updateDimensions()
-    local footer_height = 0
     local width = Screen:getWidth()
     local height = Screen:getHeight()
-    if self.reader_ui and self.reader_ui.view then
-        width = self.reader_ui.view.dimen.w
-        height = self.reader_ui.view.dimen.h
-        if self.reader_ui.view.footer_visible then
-            footer_height = self.reader_ui.view.footer:getHeight()
-        end
-    end
     self.dimen = Geom:new{
         x = 0,
-        y = height - footer_height - self.height,
+        y = height - self:getFooterHeight() - self.height,
         w = width,
         h = self.height,
     }
+    self:registerTouchZones({
+        {
+            id = "subtitlesync_control_strip_tap",
+            ges = "tap",
+            screen_zone = {
+                ratio_x = 0,
+                ratio_y = self.dimen.y / height,
+                ratio_w = 1,
+                ratio_h = self.dimen.h / height,
+            },
+            handler = function()
+                -- Buttons receive the gesture first as child widgets. Consume
+                -- taps in the remaining strip so they cannot reach the book.
+                return true
+            end,
+        },
+    })
 end
 
-function SubtitleSyncControls:reserveReaderSpace()
-    if not (self.reader_ui and self.reader_ui.view) then return end
-    local view = self.reader_ui.view
-    if view._subtitlesync_original_recalculate then return end
+function SubtitleSyncControls:getPageMargins(include_controls)
+    local ui = self.reader_ui
+    local typeset = ui and ui.typeset
+    local margins = typeset and typeset.unscaled_margins
+    if not margins then return nil end
 
-    local controls = self
-    view._subtitlesync_original_recalculate = view.recalculate
-    view.recalculate = function(reader_view, ...)
-        local ret = reader_view._subtitlesync_original_recalculate(reader_view, ...)
-        if controls.reader_ui == reader_view.ui and reader_view.visible_area then
-            reader_view.visible_area.h = math.max(0, reader_view.visible_area.h - controls.height)
-            reader_view.ui:handleEvent(Event:new("ViewRecalculate", reader_view.visible_area, reader_view.page_area))
-        end
-        return ret
+    local footer_height = 0
+    if ui.view and ui.view.footer_visible and ui.view.footer
+            and not ui.view.footer.settings.reclaim_height then
+        footer_height = ui.view.footer:getHeight()
     end
-    view:recalculate()
+    if include_controls then
+        -- The strip is always above a visible footer, including when the user
+        -- normally allows that footer to overlap the document.
+        footer_height = self:getFooterHeight()
+    end
+
+    return Screen:scaleBySize(margins[1]),
+        Screen:scaleBySize(margins[2]),
+        Screen:scaleBySize(margins[3]),
+        Screen:scaleBySize(margins[4]) + footer_height
+            + (include_controls and self.height or 0)
+end
+
+function SubtitleSyncControls:setReservedPageMargins(include_controls, update_position)
+    local ui = self.reader_ui
+    if not (ui and ui.document and ui.document.setPageMargins) then return false end
+    local left, top, right, bottom = self:getPageMargins(include_controls)
+    if not left then return false end
+
+    ui.document:setPageMargins(left, top, right, bottom)
+    self.space_reserved = include_controls
+    if update_position then
+        ui:handleEvent(Event:new("UpdatePos"))
+    end
+    return true
+end
+
+function SubtitleSyncControls:reserveReaderSpace(update_position)
+    return self:setReservedPageMargins(true, update_position ~= false)
 end
 
 function SubtitleSyncControls:releaseReaderSpace()
-    if not (self.reader_ui and self.reader_ui.view) then return end
-    local view = self.reader_ui.view
-    if view._subtitlesync_original_recalculate then
-        view.recalculate = view._subtitlesync_original_recalculate
-        view._subtitlesync_original_recalculate = nil
-        view:recalculate()
+    if not self.space_reserved then return end
+    -- ReaderUI is normally already closing here. Restore CREngine's regular
+    -- margin without scheduling a redundant rerender of the outgoing document.
+    self:setReservedPageMargins(false, false)
+end
+
+function SubtitleSyncControls:applyPlaybackState(mark_dirty)
+    self.play_pause_button:setText(
+        self.paused == false and _("Pause") or _("Play"),
+        self.play_pause_button.width)
+    self.back_button:enableDisable(self.playback_ready and self.can_back)
+    self.play_pause_button:enableDisable(
+        self.playback_ready and type(self.paused) == "boolean")
+    self.forward_button:enableDisable(self.playback_ready and self.can_forward)
+    if mark_dirty ~= false then
+        UIManager:setDirty(self.reader_ui.dialog, "partial")
     end
 end
 
-function SubtitleSyncControls:onTogglePlayPause()
-    self.is_playing = not self.is_playing
-    self.play_pause_button:setText(self.is_playing and _("Pause") or _("Play"), self.play_pause_button.width)
+function SubtitleSyncControls:setPlaybackState(state)
+    state = state or {}
+    self.paused = state.paused
+    self.playback_ready = state.ready == true
+    self.can_back = state.can_back == true
+    self.can_forward = state.can_forward == true
+    self:applyPlaybackState()
+end
+
+function SubtitleSyncControls:onSetDimensions()
+    self:buildButtons()
+    self:updateDimensions()
+    self:reserveReaderSpace()
     UIManager:setDirty(self.reader_ui.dialog, "partial")
 end
 
-function SubtitleSyncControls:onScreenResize()
-    self:buildButtons()
+function SubtitleSyncControls:onSetPageMargins()
+    -- ReaderTypeset handles the user's new margins before plugin modules see
+    -- this event. Add the strip reservation back to those updated values.
+    self:reserveReaderSpace()
+end
+
+function SubtitleSyncControls:onReaderFooterVisibilityChange()
     self:updateDimensions()
     self:reserveReaderSpace()
     UIManager:setDirty(self.reader_ui.dialog, "partial")

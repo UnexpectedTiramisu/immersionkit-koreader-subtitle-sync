@@ -74,7 +74,10 @@ function SubtitleSyncSession:start(owner, temp_dir)
         pending_document_id = nil,
         downloading_document_id = nil,
         pending_syncs = {},
+        playback_states = {},
         cue_caches = {},
+        dictionary_window_count = 0,
+        dictionary_paused_by_client = false,
         last_state_key = nil,
         last_error_key = nil,
     }
@@ -159,6 +162,31 @@ function SubtitleSyncSession:getConnectionOwner(generation, connection)
     return self._active.owner
 end
 
+function SubtitleSyncSession:updateDictionaryWindowCount(
+        owner, generation, window_count, allow_play)
+    if not self:isOwner(owner, generation) then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+    if type(window_count) ~= "number"
+            or window_count < 0
+            or window_count ~= math.floor(window_count) then
+        return nil, "dictionary window count must be a non-negative integer"
+    end
+
+    local active = self._active
+    active.dictionary_window_count = window_count
+    if window_count > 0 then
+        if active.dictionary_paused_by_client then return false end
+        active.dictionary_paused_by_client = true
+        return "pause"
+    end
+    if active.dictionary_paused_by_client and allow_play then
+        active.dictionary_paused_by_client = false
+        return "play"
+    end
+    return false
+end
+
 function SubtitleSyncSession:beginDocument(owner, generation, document_id)
     local active = self._active
     if not active or active.owner ~= owner or active.generation ~= generation then
@@ -173,6 +201,8 @@ function SubtitleSyncSession:beginDocument(owner, generation, document_id)
         end
         active.target_document_id = document_id
         active.downloading_document_id = nil
+        active.pending_syncs[document_id] = nil
+        active.playback_states[document_id] = nil
         active.document_revision = active.document_revision + 1
     end
 
@@ -187,6 +217,20 @@ function SubtitleSyncSession:beginDocument(owner, generation, document_id)
     active.document_revision = active.document_revision + 1
     active.downloading_document_id = document_id
     return "download", active.document_revision
+end
+
+function SubtitleSyncSession:beginWaiting(owner, generation)
+    local active = self._active
+    if not active or active.owner ~= owner or active.generation ~= generation then
+        return nil, "Subtitle Sync session ownership changed"
+    end
+
+    active.target_document_id = nil
+    active.downloading_document_id = nil
+    active.pending_syncs = {}
+    active.playback_states = {}
+    active.document_revision = active.document_revision + 1
+    return true
 end
 
 function SubtitleSyncSession:isDocumentCurrent(owner, generation, document_id, revision)
@@ -225,6 +269,11 @@ function SubtitleSyncSession:getDisplayedDocumentId(owner, generation)
     return self._active.displayed_document_id
 end
 
+function SubtitleSyncSession:getTargetDocumentId(owner, generation)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.target_document_id
+end
+
 function SubtitleSyncSession:recordSync(generation, event)
     local active = self._active
     if not active or active.generation ~= generation then return false end
@@ -232,8 +281,23 @@ function SubtitleSyncSession:recordSync(generation, event)
         and event.documentId ~= active.displayed_document_id then
         return false
     end
-    active.pending_syncs[event.documentId] = event
+    active.playback_states[event.documentId] = {
+        documentId = event.documentId,
+        subtitleIndex = event.subtitleIndex,
+        currentTimeMs = event.currentTimeMs,
+        paused = event.paused,
+    }
+    if event.subtitleIndex == -1 then
+        active.pending_syncs[event.documentId] = nil
+    else
+        active.pending_syncs[event.documentId] = event
+    end
     return true
+end
+
+function SubtitleSyncSession:getPlaybackState(owner, generation, document_id)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.playback_states[document_id]
 end
 
 function SubtitleSyncSession:getPendingSync(owner, generation, document_id)

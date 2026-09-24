@@ -210,7 +210,8 @@ end
 
 function SubtitleSyncConnection:_handleProtocolData(data)
     local events, errors, fatal = self.protocol:feed(data)
-    for _, err in ipairs(errors) do
+    for error_index = 1, #errors do
+        local err = errors[error_index]
         logger.warn("SubtitleSyncConnection: protocol error:", err.code, err.message)
         self:_reportError("protocol_" .. err.code,
             T(_("Subtitle Sync protocol error: %1"), err.message))
