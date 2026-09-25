@@ -4,3 +4,6 @@
 - For the duration of a session, subtitle documents stay cached
 
 - Displays errors popups only for the active session
+
+
+- excludes these subtilte files from reader statistics by setting their document type to "pic", which the statistics plugin already excludes from statistics calculations

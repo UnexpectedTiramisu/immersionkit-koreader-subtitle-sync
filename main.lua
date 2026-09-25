@@ -26,6 +26,9 @@ local SubtitleSync = WidgetContainer:extend{
 function SubtitleSync:init()
     self.is_closing = false
     self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
+    if self.ui.document and self:isSubtitleSyncDocument(self.ui.document.file) then
+        self:excludeDocumentFromStatistics(self.ui.document)
+    end
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
 
@@ -111,8 +114,38 @@ function SubtitleSync:isSubtitleSyncDocument(file)
         return true
     end
 
-    local temp_dir = self:getTempDir()
-    return util.stringStartsWith(real_file, ffiUtil.realpath(temp_dir) or temp_dir)
+    local temp_dir = ffiUtil.realpath(self:getTempDir()) or self:getTempDir()
+    temp_dir = temp_dir:gsub("/+$", "")
+    return real_file == temp_dir
+        or util.stringStartsWith(real_file, temp_dir .. "/")
+end
+
+function SubtitleSync:onDocSettingsLoad(_, document)
+    if document and self:isSubtitleSyncDocument(document.file) then
+        self:excludeDocumentFromStatistics(document)
+    end
+end
+
+function SubtitleSync:excludeDocumentFromStatistics(document)
+    document.exclude_from_reading_statistics = true
+    if self.statistics_document == document then return end
+
+    local statistics = self.ui and self.ui.statistics
+    if statistics and statistics.document == document and not document.is_pic then
+        self.statistics_document = document
+        self.statistics_document_was_pic = document.is_pic
+        document.is_pic = true
+        self.ui:registerPostReaderReadyCallback(function()
+            self:restoreStatisticsDocumentType()
+        end)
+    end
+end
+
+function SubtitleSync:restoreStatisticsDocumentType()
+    if not self.statistics_document then return end
+    self.statistics_document.is_pic = self.statistics_document_was_pic
+    self.statistics_document = nil
+    self.statistics_document_was_pic = nil
 end
 
 function SubtitleSync:getSampleDocumentPath()
@@ -507,6 +540,7 @@ end
 
 function SubtitleSync:onCloseWidget()
     self.is_closing = true
+    self:restoreStatisticsDocumentType()
     if self.controls then
         self.controls:releaseReaderSpace()
         if self.ui and self.ui.view and self.ui.view.view_modules then
