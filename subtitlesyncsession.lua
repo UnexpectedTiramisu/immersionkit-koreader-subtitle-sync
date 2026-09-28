@@ -75,6 +75,7 @@ function SubtitleSyncSession:start(owner, temp_dir)
         downloading_document_id = nil,
         pending_syncs = {},
         playback_states = {},
+        navigation_subtitle_indexes = {},
         cue_caches = {},
         dictionary_window_count = 0,
         dictionary_paused_by_client = false,
@@ -203,6 +204,7 @@ function SubtitleSyncSession:beginDocument(owner, generation, document_id)
         active.downloading_document_id = nil
         active.pending_syncs[document_id] = nil
         active.playback_states[document_id] = nil
+        active.navigation_subtitle_indexes[document_id] = nil
         active.document_revision = active.document_revision + 1
     end
 
@@ -229,6 +231,7 @@ function SubtitleSyncSession:beginWaiting(owner, generation)
     active.downloading_document_id = nil
     active.pending_syncs = {}
     active.playback_states = {}
+    active.navigation_subtitle_indexes = {}
     active.document_revision = active.document_revision + 1
     return true
 end
@@ -288,6 +291,9 @@ function SubtitleSyncSession:recordSync(generation, event)
         currentTimeMs = event.currentTimeMs,
         paused = event.paused,
     }
+    if event.subtitleIndex >= 0 then
+        active.navigation_subtitle_indexes[event.documentId] = event.subtitleIndex
+    end
     if event.subtitleIndex == -1 then
         active.pending_syncs[event.documentId] = nil
     elseif not previous_state
@@ -301,6 +307,11 @@ end
 function SubtitleSyncSession:getPlaybackState(owner, generation, document_id)
     if not self:isOwner(owner, generation) then return nil end
     return self._active.playback_states[document_id]
+end
+
+function SubtitleSyncSession:getNavigationSubtitleIndex(owner, generation, document_id)
+    if not self:isOwner(owner, generation) then return nil end
+    return self._active.navigation_subtitle_indexes[document_id]
 end
 
 function SubtitleSyncSession:getPendingSync(owner, generation, document_id)

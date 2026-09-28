@@ -313,6 +313,9 @@ function SubtitleSync:updateSubtitleControls()
         and Session:getPlaybackState(self, self.session_generation, displayed_id)
     local cache = displayed_id
         and Session:getCueCache(self, self.session_generation, displayed_id)
+    local navigation_index = displayed_id
+        and Session:getNavigationSubtitleIndex(
+            self, self.session_generation, displayed_id)
     local ready = displayed_id ~= nil
         and displayed_id == target_id
         and state ~= nil
@@ -323,9 +326,9 @@ function SubtitleSync:updateSubtitleControls()
         ready = ready,
         paused = state and state.paused,
         can_back = navigation
-            and navigation:getAdjacentCue(cache, state.subtitleIndex, -1) ~= nil,
+            and navigation:getAdjacentCue(cache, navigation_index, -1) ~= nil,
         can_forward = navigation
-            and navigation:getAdjacentCue(cache, state.subtitleIndex, 1) ~= nil,
+            and navigation:getAdjacentCue(cache, navigation_index, 1) ~= nil,
     }
 end
 
@@ -341,10 +344,13 @@ function SubtitleSync:onSubtitleControlSeek(direction)
     local document_id = Session:getDisplayedDocumentId(self, self.session_generation)
     if document_id ~= Session:getTargetDocumentId(self, self.session_generation) then return end
     local state = Session:getPlaybackState(self, self.session_generation, document_id)
+    local navigation_index = Session:getNavigationSubtitleIndex(
+        self, self.session_generation, document_id)
     local cache = Session:getCueCache(self, self.session_generation, document_id)
-    if not state or not cache or not cache.locations_valid then return end
+    if not state or navigation_index == nil
+            or not cache or not cache.locations_valid then return end
     local cue = self:getSubtitleNavigation():getAdjacentCue(
-        cache, state.subtitleIndex, direction)
+        cache, navigation_index, direction)
     if cue then self:sendSubtitleCommand("seek", cue.index) end
 end
 

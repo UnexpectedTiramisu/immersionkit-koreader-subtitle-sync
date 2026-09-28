@@ -179,7 +179,7 @@ function SubtitleSyncControls:applyPlaybackState(mark_dirty)
         self.playback_ready and type(self.paused) == "boolean")
     self.forward_button:enableDisable(self.playback_ready and self.can_forward)
     if mark_dirty ~= false then
-        UIManager:setDirty(self.reader_ui.dialog, "partial")
+        UIManager:setDirty(self.reader_ui.dialog, "partial", self.dimen)
     end
 end
 
