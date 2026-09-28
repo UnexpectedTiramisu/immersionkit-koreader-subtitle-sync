@@ -22,12 +22,16 @@ local SubtitleSyncControls = InputContainer:extend{
     on_back = nil,
     on_play_pause = nil,
     on_forward = nil,
+    button_height = nil,
+    vertical_padding = nil,
     height = nil,
     space_reserved = false,
 }
 
 function SubtitleSyncControls:init()
-    self.height = self.height or Screen:scaleBySize(58)
+    self.button_height = self.button_height or Screen:scaleBySize(54)
+    self.vertical_padding = self.vertical_padding or Size.padding.large
+    self.height = self.height or self.button_height + 2 * self.vertical_padding
     self:buildButtons()
     self:updateDimensions()
     self:reserveReaderSpace()
@@ -38,7 +42,8 @@ function SubtitleSyncControls:buildButtons()
         self.button_group:free()
     end
     local button_width = math.floor(Screen:getWidth() / 5)
-    local button_height = self.height - 2 * Size.padding.small
+    local button_height = math.min(
+        self.button_height, self.height - 2 * Size.padding.small)
 
     self.back_button = Button:new{
         text = _("Back"),

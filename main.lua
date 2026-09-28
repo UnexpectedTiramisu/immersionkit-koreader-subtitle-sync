@@ -28,6 +28,7 @@ function SubtitleSync:init()
     self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
     if self.ui.document and self:isSubtitleSyncDocument(self.ui.document.file) then
         self:excludeDocumentFromStatistics(self.ui.document)
+        self:installSubtitleStyle()
     end
     self:onDispatcherRegisterActions()
     self.ui.menu:registerToMainMenu(self)
@@ -35,6 +36,47 @@ function SubtitleSync:init()
     if self.ui.document then
         self.session_generation = Session:claim(self, self.ui.document.file)
     end
+end
+
+function SubtitleSync:readSubtitleStyle()
+    local css_path = ffiUtil.joinPath(self.path, "subtitles.css")
+    local handle, open_err = io.open(css_path, "rb")
+    if not handle then return nil, open_err end
+    local css = handle:read("*a")
+    handle:close()
+    if css == "" then return nil, "Subtitle Sync stylesheet is empty" end
+    return css
+end
+
+function SubtitleSync:installSubtitleStyle()
+    local styletweak = self.ui and self.ui.styletweak
+    if not styletweak or self.subtitle_style_getter then return false end
+
+    local css, css_err = self:readSubtitleStyle()
+    if not css then
+        logger.warn("SubtitleSync: could not read subtitle stylesheet:", css_err)
+        return false
+    end
+    local original_get_css = styletweak.getCssText
+    self.subtitle_style_original_getter = original_get_css
+    self.subtitle_style_getter = function(style_tweak)
+        local existing_css = original_get_css(style_tweak)
+        if existing_css and existing_css ~= "" then
+            return existing_css .. "\n" .. css
+        end
+        return css
+    end
+    styletweak.getCssText = self.subtitle_style_getter
+    return true
+end
+
+function SubtitleSync:restoreSubtitleStyle()
+    local styletweak = self.ui and self.ui.styletweak
+    if styletweak and styletweak.getCssText == self.subtitle_style_getter then
+        styletweak.getCssText = self.subtitle_style_original_getter
+    end
+    self.subtitle_style_getter = nil
+    self.subtitle_style_original_getter = nil
 end
 
 function SubtitleSync:onDispatcherRegisterActions()
@@ -541,6 +583,7 @@ end
 function SubtitleSync:onCloseWidget()
     self.is_closing = true
     self:restoreStatisticsDocumentType()
+    self:restoreSubtitleStyle()
     if self.controls then
         self.controls:releaseReaderSpace()
         if self.ui and self.ui.view and self.ui.view.view_modules then
