@@ -29,6 +29,12 @@ function SubtitleSyncNavigation:new(options)
         parser = options.parser or htmlparser,
         parser_limit = options.parser_limit or self.PARSER_LIMIT,
     }, self)
+    navigation.get_current_page = options.get_current_page or function()
+        if options.reader_ui then return options.reader_ui:getCurrentPage() end
+        if navigation.document.getCurrentPage then
+            return navigation.document:getCurrentPage()
+        end
+    end
     navigation.navigate_to = options.navigate_to or function(xpointer)
         assert(options.reader_ui):handleEvent(Event:new("GotoXPointer", xpointer))
     end
@@ -81,6 +87,7 @@ function SubtitleSyncNavigation:discover()
             index = index,
             order = #cache.cues + 1,
             anchor = anchor,
+            anchor_xpointer = xpointer,
             xpointer = xpointer,
         }
         table.insert(cache.cues, cue)
@@ -98,11 +105,33 @@ function SubtitleSyncNavigation:getAdjacentCue(cache, subtitle_index, direction)
 end
 
 function SubtitleSyncNavigation:resolveLocations(cache)
-    for _, cue in ipairs(cache.cues) do
-        if not self.document:isXPointerInDocument(cue.xpointer) then
+    for cue_number, cue in ipairs(cache.cues) do
+        if not self.document:isXPointerInDocument(cue.anchor_xpointer) then
             cache.locations_valid = false
             return nil, "subtitle anchor is no longer available after layout"
         end
+
+        -- An id on a block resolves to the block boundary. When CREngine moves
+        -- an indivisible cue to the next page, that boundary may remain on the
+        -- preceding page. Use the first rendered character as the navigation
+        -- target so the cached page and GotoXPointer both refer to the page on
+        -- which the cue is actually visible.
+        local xpointer = cue.anchor_xpointer
+        if self.document.getNextVisibleChar then
+            local candidate = self.document:getNextVisibleChar(cue.anchor_xpointer)
+            local next_cue = cache.cues[cue_number + 1]
+            local before_next = not next_cue
+            if candidate and next_cue and self.document.compareXPointers then
+                before_next = self.document:compareXPointers(
+                    candidate, next_cue.anchor_xpointer) == 1
+            end
+            if candidate
+                    and before_next
+                    and self.document:isXPointerInDocument(candidate) then
+                xpointer = candidate
+            end
+        end
+        cue.xpointer = xpointer
         cue.page = self.document:getPageFromXPointer(cue.xpointer)
         cue.position = self.document:getPosFromXPointer(cue.xpointer)
     end
@@ -125,7 +154,9 @@ function SubtitleSyncNavigation:navigate(cache, subtitle_index)
     end
     local cue = cache.by_index[subtitle_index]
     if not cue then return nil, "subtitle index is absent from the document" end
-    if not self.document:isXPointerInCurrentPage(cue.xpointer) then
+    local current_page = self.get_current_page()
+    if cue.page ~= current_page
+            and not self.document:isXPointerInCurrentPage(cue.xpointer) then
         self.navigate_to(cue.xpointer)
     end
     return true, cue

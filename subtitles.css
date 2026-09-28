@@ -1,7 +1,6 @@
 /* This file is appended to KOReader's active stylesheet for Subtitle Sync documents. */
 div[data-index] {
     page-break-inside: avoid;
-    break-inside: avoid;
 }
 
 div[data-index] + div[data-index] {

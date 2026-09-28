@@ -185,11 +185,22 @@ end
 
 function SubtitleSyncControls:setPlaybackState(state)
     state = state or {}
-    self.paused = state.paused
-    self.playback_ready = state.ready == true
-    self.can_back = state.can_back == true
-    self.can_forward = state.can_forward == true
+    local paused = state.paused
+    local playback_ready = state.ready == true
+    local can_back = state.can_back == true
+    local can_forward = state.can_forward == true
+    if self.paused == paused
+            and self.playback_ready == playback_ready
+            and self.can_back == can_back
+            and self.can_forward == can_forward then
+        return false
+    end
+    self.paused = paused
+    self.playback_ready = playback_ready
+    self.can_back = can_back
+    self.can_forward = can_forward
     self:applyPlaybackState()
+    return true
 end
 
 function SubtitleSyncControls:onSetDimensions()

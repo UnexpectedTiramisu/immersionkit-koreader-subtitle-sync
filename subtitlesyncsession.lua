@@ -281,6 +281,7 @@ function SubtitleSyncSession:recordSync(generation, event)
         and event.documentId ~= active.displayed_document_id then
         return false
     end
+    local previous_state = active.playback_states[event.documentId]
     active.playback_states[event.documentId] = {
         documentId = event.documentId,
         subtitleIndex = event.subtitleIndex,
@@ -289,7 +290,9 @@ function SubtitleSyncSession:recordSync(generation, event)
     }
     if event.subtitleIndex == -1 then
         active.pending_syncs[event.documentId] = nil
-    else
+    elseif not previous_state
+            or previous_state.subtitleIndex ~= event.subtitleIndex
+            or active.pending_syncs[event.documentId] then
         active.pending_syncs[event.documentId] = event
     end
     return true
