@@ -188,6 +188,20 @@ function SubtitleSyncSession:updateDictionaryWindowCount(
     return false
 end
 
+function SubtitleSyncSession:rollbackDictionaryPlaybackCommand(
+        owner, generation, command)
+    if not self:isOwner(owner, generation) then return false end
+    local active = self._active
+    if command == "pause" then
+        active.dictionary_paused_by_client = false
+    elseif command == "play" then
+        active.dictionary_paused_by_client = true
+    else
+        return false
+    end
+    return true
+end
+
 function SubtitleSyncSession:beginDocument(owner, generation, document_id)
     local active = self._active
     if not active or active.owner ~= owner or active.generation ~= generation then

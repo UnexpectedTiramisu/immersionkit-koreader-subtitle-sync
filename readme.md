@@ -7,3 +7,5 @@
 
 
 - excludes these subtilte files from reader statistics by setting their document type to "pic", which the statistics plugin already excludes from statistics calculations
+
+- hooks into dictquicklookup:init and onCloseWidget. This plugin __could__ interfere with other plugins or patches around dictionary functionality.

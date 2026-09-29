@@ -1,6 +1,7 @@
 local DataStorage = require("datastorage")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
+local DictionaryHooks = require("subtitlesyncdictionary")
 local InfoMessage = require("ui/widget/infomessage")
 local Session = require("subtitlesyncsession")
 local Status = require("subtitlesyncstatus")
@@ -25,6 +26,7 @@ local SubtitleSync = WidgetContainer:extend{
 
 function SubtitleSync:init()
     self.is_closing = false
+    DictionaryHooks:install()
     self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
     if self.ui.document and self:isSubtitleSyncDocument(self.ui.document.file) then
         self:excludeDocumentFromStatistics(self.ui.document)
@@ -362,14 +364,18 @@ function SubtitleSync:updateDictionaryWindows(window_count, allow_play)
         logger.warn("SubtitleSync: could not update dictionary state:", update_err)
         return false
     end
-    return self:sendDictionaryPlaybackCommand(command)
+    local sent = self:sendDictionaryPlaybackCommand(command)
+    if not sent and command and command ~= false then
+        Session:rollbackDictionaryPlaybackCommand(
+            self, self.session_generation, command)
+    end
+    return sent
 end
 
 function SubtitleSync:reconcileDictionaryWindows()
     if not self:isActiveSubtitleReader() then return false end
-    local DictQuickLookup = require("ui/widget/dictquicklookup")
     return self:updateDictionaryWindows(
-        DictQuickLookup:getDictionaryWindowCount(), true)
+        DictionaryHooks:getWindowCount(), true)
 end
 
 function SubtitleSync:onDictionaryWindowOpened(_, window_count)
