@@ -2,7 +2,9 @@ local DataStorage = require("datastorage")
 local Device = require("device")
 local Dispatcher = require("dispatcher")
 local DictionaryHooks = require("subtitlesyncdictionary")
+local Event = require("ui/event")
 local InfoMessage = require("ui/widget/infomessage")
+local MultiInputDialog = require("ui/widget/multiinputdialog")
 local Session = require("subtitlesyncsession")
 local Status = require("subtitlesyncstatus")
 local UIManager = require("ui/uimanager")
@@ -18,9 +20,10 @@ local SubtitleSync = WidgetContainer:extend{
     is_doc_only = false,
     settings_key = "subtitlesync",
     default_settings = {
-        host = "192.168.178.24",
+        host = "fedora-streamer",
         port = 12035,
         temp_dir_name = ".subtitletmp",
+        auto_resume_after_dictionary = false,
     },
 }
 
@@ -63,10 +66,11 @@ function SubtitleSync:installSubtitleStyle()
     self.subtitle_style_original_getter = original_get_css
     self.subtitle_style_getter = function(style_tweak)
         local existing_css = original_get_css(style_tweak)
+        local plugin_css = css
         if existing_css and existing_css ~= "" then
-            return existing_css .. "\n" .. css
+            return existing_css .. "\n" .. plugin_css
         end
-        return css
+        return plugin_css
     end
     styletweak.getCssText = self.subtitle_style_getter
     return true
@@ -117,11 +121,85 @@ function SubtitleSync:addToMainMenu(menu_items)
         sorting_hint = "network",
         sub_item_table = {
             {
+                text = _("Resume after dictionary closes"),
+                checked_func = function()
+                    return self.settings.auto_resume_after_dictionary == true
+                end,
+                keep_menu_open = true,
+                callback = function(touchmenu_instance)
+                    self.settings.auto_resume_after_dictionary =
+                        self.settings.auto_resume_after_dictionary ~= true
+                    G_reader_settings:saveSetting(self.settings_key, self.settings)
+                    if touchmenu_instance then
+                        touchmenu_instance:updateItems()
+                    end
+                end,
+            },
+            {
                 text_func = function()
                     return T(_("Server: %1:%2"), self.settings.host, self.settings.port)
                 end,
                 enabled_func = function()
                     return false
+                end,
+            },
+            {
+                text = _("Configure server"),
+                callback = function(touchmenu_instance)
+                    local dialog
+                    dialog = MultiInputDialog:new{
+                        title = _("Subtitle Sync server"),
+                        fields = {
+                            {
+                                text = self.settings.host or self.default_settings.host,
+                                description = _("Server address"),
+                                hint = "hostname or IP address",
+                            },
+                            {
+                                text = tostring(self.settings.port or self.default_settings.port),
+                                description = _("Server port"),
+                                input_type = "number",
+                                hint = "12035",
+                            },
+                        },
+                        buttons = {
+                            {
+                                {
+                                    text = _("Cancel"),
+                                    id = "close",
+                                    callback = function()
+                                        UIManager:close(dialog)
+                                    end,
+                                },
+                                {
+                                    text = _("Save"),
+                                    callback = function()
+                                        local fields = dialog:getFields()
+                                        local host = util.trim(fields[1] or "")
+                                        local port = tonumber(fields[2])
+                                        if host == "" then
+                                            UIManager:show(InfoMessage:new{ text = _("Enter a server address.") })
+                                            return
+                                        end
+                                        if not port or port % 1 ~= 0 or port < 1 or port > 65535 then
+                                            UIManager:show(InfoMessage:new{ text = _("Enter a port from 1 to 65535.") })
+                                            return
+                                        end
+                                        self.settings.host = host
+                                        self.settings.port = port
+                                        G_reader_settings:saveSetting(self.settings_key, self.settings)
+                                        UIManager:close(dialog)
+                                        if touchmenu_instance then
+                                            touchmenu_instance:updateItems()
+                                        end
+                                        UIManager:show(InfoMessage:new{ text = _("Subtitle Sync server saved.") })
+                                    end,
+                                },
+                            },
+                        },
+                    }
+                    UIManager:show(dialog)
+                    dialog:onShowKeyboard()
                 end,
             },
         },
@@ -217,6 +295,11 @@ function SubtitleSync:attachReaderControls()
         on_forward = function()
             self:onSubtitleControlSeek(1)
         end,
+        on_toggle_subtitles = function(visible)
+            if self:sendSubtitleCommand("subtitle-visibility", visible) then
+                self.controls:setSubtitleVisibility(visible)
+            end
+        end,
     }
     self[1] = self.controls
     self.ui.subtitle_sync_controls = self.controls
@@ -224,7 +307,35 @@ function SubtitleSync:attachReaderControls()
     UIManager:setDirty(self.ui.dialog, "partial")
 end
 
+function SubtitleSync:applySubtitleDocumentLanguage()
+    local document = self.ui and self.ui.document
+    if not document or not self:isSubtitleSyncDocument(document.file) then return end
+
+    local handle = io.open(document.file, "rb")
+    if not handle then return end
+    local html = handle:read(4096) or ""
+    handle:close()
+
+    local html_attributes = html:match("<html([^>]*)>")
+    if not html_attributes then return end
+    local language = html_attributes:match([[%slang%s*=%s*"([^"]+)"]])
+    language = language and util.trim(language)
+    if not language or language == "" then return end
+
+    -- ReaderUI has already stored the document metadata by ReaderReady. CRe
+    -- may omit HTML lang when a title is present, so fill it from the source.
+    if self.ui.doc_props then
+        self.ui.doc_props.language = language
+    end
+    if self.ui.doc_settings then
+        local props = self.ui.doc_settings:readSetting("doc_props") or {}
+        props.language = language
+        self.ui.doc_settings:saveSetting("doc_props", props)
+    end
+end
+
 function SubtitleSync:onReaderReady()
+    self:applySubtitleDocumentLanguage()
     self:attachReaderControls()
     if not self.session_generation then return end
 
@@ -375,7 +486,8 @@ end
 function SubtitleSync:reconcileDictionaryWindows()
     if not self:isActiveSubtitleReader() then return false end
     return self:updateDictionaryWindows(
-        DictionaryHooks:getWindowCount(), true)
+        DictionaryHooks:getWindowCount(),
+        self.settings.auto_resume_after_dictionary == true)
 end
 
 function SubtitleSync:onDictionaryWindowOpened(_, window_count)
@@ -383,7 +495,8 @@ function SubtitleSync:onDictionaryWindowOpened(_, window_count)
 end
 
 function SubtitleSync:onDictionaryWindowClosed(_, window_count)
-    local allow_play = not self.is_closing
+    local allow_play = self.settings.auto_resume_after_dictionary == true
+        and not self.is_closing
         and self.ui
         and not self.ui.tearing_down
     self:updateDictionaryWindows(window_count, allow_play)
@@ -398,6 +511,11 @@ function SubtitleSync:onSubtitleSyncServerEvent(event)
         self:onSubtitleDocumentAvailable(event)
     elseif event.type == "sync" then
         if Session:recordSync(self.session_generation, event) then
+            if event.subtitleIndex == -1
+                    and Session:isDocumentDisplayed(
+                        self, self.session_generation, event.documentId) then
+                self:updateCurrentCueUnderline(event.documentId, -1)
+            end
             self:updateSubtitleControls()
             self:applyPendingSubtitleSync(event.documentId)
         end
@@ -470,6 +588,11 @@ function SubtitleSync:prepareSubtitleNavigation(document_id)
         return
     end
     self:updateSubtitleControls()
+    local playback_state = Session:getPlaybackState(
+        self, self.session_generation, document_id)
+    if playback_state then
+        self:updateCurrentCueUnderline(document_id, playback_state.subtitleIndex)
+    end
     self:applyPendingSubtitleSync(document_id)
 end
 
@@ -482,10 +605,20 @@ function SubtitleSync:applyPendingSubtitleSync(document_id)
     if not event then return end
     local navigated, navigation_err = self:getSubtitleNavigation():navigate(
         cache, event.subtitleIndex)
+    self:updateCurrentCueUnderline(document_id, event.subtitleIndex)
     if not navigated then
         Status:error(self, self.session_generation, "subtitle_index_" .. event.subtitleIndex,
             T(_("Could not locate subtitle %1: %2"), event.subtitleIndex, navigation_err))
     end
+end
+
+function SubtitleSync:updateCurrentCueUnderline(document_id, subtitle_index)
+    local cache = Session:getCueCache(self, self.session_generation, document_id)
+    local cue = cache and cache.by_index[subtitle_index]
+    if self.controls then
+        self.controls:setCurrentCueUnderline(cue)
+    end
+    return true
 end
 
 function SubtitleSync:onSetDimensions()

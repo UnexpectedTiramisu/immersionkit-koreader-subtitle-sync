@@ -181,9 +181,11 @@ function SubtitleSyncSession:updateDictionaryWindowCount(
         active.dictionary_paused_by_client = true
         return "pause"
     end
-    if active.dictionary_paused_by_client and allow_play then
+    if active.dictionary_paused_by_client then
         active.dictionary_paused_by_client = false
-        return "play"
+        if allow_play then
+            return "play"
+        end
     end
     return false
 end

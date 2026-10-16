@@ -8,6 +8,8 @@ local HorizontalSpan = require("ui/widget/horizontalspan")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local Size = require("ui/size")
 local UIManager = require("ui/uimanager")
+local VerticalGroup = require("ui/widget/verticalgroup")
+local VerticalSpan = require("ui/widget/verticalspan")
 local _ = require("gettext")
 
 local Screen = Device.screen
@@ -16,12 +18,16 @@ local SubtitleSyncControls = InputContainer:extend{
     name = "subtitlesync_controls",
     reader_ui = nil,
     paused = nil,
+    subtitles_visible = true,
+    current_cue = nil,
+    current_cue_boxes = nil,
     can_back = false,
     can_forward = false,
     playback_ready = false,
     on_back = nil,
     on_play_pause = nil,
     on_forward = nil,
+    on_toggle_subtitles = nil,
     button_height = nil,
     vertical_padding = nil,
     height = nil,
@@ -31,14 +37,17 @@ local SubtitleSyncControls = InputContainer:extend{
 function SubtitleSyncControls:init()
     self.button_height = self.button_height or Screen:scaleBySize(54)
     self.vertical_padding = self.vertical_padding or Size.padding.large
-    self.height = self.height or self.button_height + 2 * self.vertical_padding
+    self.height = self.height or 2 * self.button_height
+        + Size.padding.small + 2 * self.vertical_padding
     self:buildButtons()
     self:updateDimensions()
     self:reserveReaderSpace()
 end
 
 function SubtitleSyncControls:buildButtons()
-    if self.button_group then
+    if self.control_group then
+        self.control_group:free()
+    elseif self.button_group then
         self.button_group:free()
     end
     local button_width = math.floor(Screen:getWidth() / 5)
@@ -72,6 +81,18 @@ function SubtitleSyncControls:buildButtons()
         end,
     }
 
+    self.subtitle_visibility_button = Button:new{
+        text = self.subtitles_visible and _("Hide subtitles") or _("Show subtitles"),
+        width = button_width,
+        height = button_height,
+        callback = function()
+            local visible = not self.subtitles_visible
+            if self.on_toggle_subtitles then
+                self.on_toggle_subtitles(visible)
+            end
+        end,
+    }
+
     self.button_group = HorizontalGroup:new{
         HorizontalSpan:new{ width = Size.padding.large },
         self.back_button,
@@ -81,7 +102,12 @@ function SubtitleSyncControls:buildButtons()
         self.forward_button,
         HorizontalSpan:new{ width = Size.padding.large },
     }
-    self[1] = self.button_group
+    self.control_group = VerticalGroup:new{
+        self.subtitle_visibility_button,
+        VerticalSpan:new{ width = Size.padding.small },
+        self.button_group,
+    }
+    self[1] = self.control_group
     self:applyPlaybackState(false)
 end
 
@@ -178,9 +204,66 @@ function SubtitleSyncControls:applyPlaybackState(mark_dirty)
     self.play_pause_button:enableDisable(
         self.playback_ready and type(self.paused) == "boolean")
     self.forward_button:enableDisable(self.playback_ready and self.can_forward)
+    self.subtitle_visibility_button:setText(
+        self.subtitles_visible and _("Hide subtitles") or _("Show subtitles"),
+        self.subtitle_visibility_button.width)
+    self.subtitle_visibility_button:enableDisable(self.playback_ready)
     if mark_dirty ~= false then
         UIManager:setDirty(self.reader_ui.dialog, "partial", self.dimen)
     end
+end
+
+function SubtitleSyncControls:setSubtitleVisibility(visible)
+    if type(visible) ~= "boolean" or self.subtitles_visible == visible then
+        return false
+    end
+    self.subtitles_visible = visible
+    self:applyPlaybackState()
+    return true
+end
+
+function SubtitleSyncControls:getCurrentCueBoxes()
+    local document = self.reader_ui and self.reader_ui.document
+    local cue = self.current_cue
+    if not (document and cue and cue.xpointer and cue.end_xpointer
+            and document.getScreenBoxesFromPositions) then
+        return {}
+    end
+    local ok, boxes = pcall(document.getScreenBoxesFromPositions, document,
+        cue.xpointer, cue.end_xpointer, true)
+    if not ok or type(boxes) ~= "table" then return {} end
+    return boxes
+end
+
+function SubtitleSyncControls:dirtyCueBoxes(boxes)
+    if not (self.reader_ui and self.reader_ui.dialog) then return end
+    for _, box in ipairs(boxes or {}) do
+        if box.x and box.y and box.w and box.h then
+            UIManager:setDirty(self.reader_ui.dialog, "partial", Geom:new{
+                x = math.floor(box.x) - 2,
+                y = math.floor(box.y) - 2,
+                w = math.ceil(box.w) + 4,
+                h = math.ceil(box.h) + 4,
+            })
+        end
+    end
+end
+
+function SubtitleSyncControls:setCurrentCueUnderline(cue)
+    local same_cue = self.current_cue == cue
+        or (self.current_cue and cue
+            and self.current_cue.xpointer == cue.xpointer
+            and self.current_cue.end_xpointer == cue.end_xpointer)
+    local old_boxes = self.current_cue_boxes or self:getCurrentCueBoxes()
+    self.current_cue = cue
+    local new_boxes = self:getCurrentCueBoxes()
+    self.current_cue_boxes = new_boxes
+    if same_cue then
+        return false
+    end
+    self:dirtyCueBoxes(old_boxes)
+    self:dirtyCueBoxes(new_boxes)
+    return true
 end
 
 function SubtitleSyncControls:setPlaybackState(state)
@@ -229,10 +312,19 @@ function SubtitleSyncControls:paintTo(bb, x, y)
     bb:paintRect(x, y, self.dimen.w, self.dimen.h, Blitbuffer.COLOR_WHITE)
     bb:paintBorder(x, y, self.dimen.w, self.dimen.h, Size.border.thin, Blitbuffer.COLOR_BLACK)
 
-    local group_size = self.button_group:getSize()
+    local group_size = self.control_group:getSize()
     local group_x = x + math.floor((self.dimen.w - group_size.w) / 2)
     local group_y = y + math.floor((self.dimen.h - group_size.h) / 2)
-    self.button_group:paintTo(bb, group_x, group_y)
+    self.control_group:paintTo(bb, group_x, group_y)
+
+    for _, box in ipairs(self.current_cue_boxes or {}) do
+        if self.view and self.view.drawHighlightRect then
+            self.view:drawHighlightRect(bb, x, y, box, "underscore")
+        else
+            bb:paintRect(box.x, box.y + box.h - 1, box.w, Size.line.thick,
+                Blitbuffer.COLOR_BLACK)
+        end
+    end
 end
 
 return SubtitleSyncControls

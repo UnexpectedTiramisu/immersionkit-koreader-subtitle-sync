@@ -134,6 +134,23 @@ function SubtitleSyncNavigation:resolveLocations(cache)
         cue.xpointer = xpointer
         cue.page = self.document:getPageFromXPointer(cue.xpointer)
         cue.position = self.document:getPosFromXPointer(cue.xpointer)
+
+        local next_cue = cache.cues[cue_number + 1]
+        if next_cue then
+            cue.end_xpointer = self.document:getPrevVisibleChar(next_cue.anchor_xpointer)
+                or cue.xpointer
+        else
+            -- The last cue has no following anchor to define its end. It is
+            -- usually short, so walk visible characters from its start to the
+            -- end of the document once when resolving the layout.
+            local last_visible = cue.xpointer
+            while true do
+                local candidate = self.document:getNextVisibleChar(last_visible)
+                if not candidate or candidate == last_visible then break end
+                last_visible = candidate
+            end
+            cue.end_xpointer = last_visible
+        end
     end
     cache.locations_valid = true
     return true
@@ -144,6 +161,7 @@ function SubtitleSyncNavigation:invalidateLocations(cache)
     for _, cue in ipairs(cache.cues) do
         cue.page = nil
         cue.position = nil
+        cue.end_xpointer = nil
     end
     cache.locations_valid = false
 end

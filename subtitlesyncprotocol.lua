@@ -200,6 +200,15 @@ function SubtitleSyncProtocol:encodeCommand(command, argument)
             subtitleIndex = argument,
         })
     end
+    if command == "subtitle-visibility" then
+        if type(argument) ~= "boolean" then
+            return nil, protocolError("invalid_command", "subtitle-visibility requires a boolean argument")
+        end
+        return encodeJson({
+            type = "set_subtitle_visibility",
+            visible = argument,
+        })
+    end
     return nil, protocolError("unsupported_command", "unsupported command", command)
 end
 
