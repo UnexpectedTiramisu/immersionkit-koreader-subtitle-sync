@@ -91,10 +91,19 @@ function SubtitleSync:onDispatcherRegisterActions()
         event = "EnterSubtitleSync",
         title = _("Enter Subtitle Sync"),
         filemanager = true,
+        general = true,
     })
 end
 
 function SubtitleSync:addToMainMenu(menu_items)
+    menu_items.subtitlesync = {
+        text = _("Enter Subtitle Sync"),
+        sorting_hint = "main",
+        callback = function()
+            self:launch()
+        end,
+    }
+
     if self.ui.document then
         if self.session_generation then
             menu_items.subtitle_sync_handoff_test = {
@@ -107,14 +116,6 @@ function SubtitleSync:addToMainMenu(menu_items)
         end
         return
     end
-
-    menu_items.subtitle_sync_enter = {
-        text = _("Enter Subtitle Sync"),
-        sorting_hint = "main",
-        callback = function()
-            self:onEnterSubtitleSync()
-        end,
-    }
 
     menu_items.subtitle_sync_settings = {
         text = _("Subtitle Sync"),
@@ -750,6 +751,15 @@ function SubtitleSync:onCloseWidget()
     end
 end
 
+-- SimpleUI recognizes launch without using KOReader lifecycle handlers such as onShow.
+-- It may call the file-manager instance even while a reader is open.
+function SubtitleSync:launch()
+    local ReaderUI = require("apps/reader/readerui")
+    local reader = ReaderUI.instance
+    local plugin = reader and reader.subtitlesync or self
+    return plugin:onEnterSubtitleSync()
+end
+
 function SubtitleSync:onEnterSubtitleSync()
     local generation, session_err = Session:start(self, self:getTempDir())
     if not generation then
@@ -779,6 +789,11 @@ function SubtitleSync:onEnterSubtitleSync()
     end
 
     G_reader_settings:saveSetting("subtitlesync_current_file", sample_document)
+
+    if self.ui.document then
+        self.ui:switchDocument(sample_document, true)
+        return
+    end
 
     local function before_open_callback()
         self.ui.tearing_down = true
