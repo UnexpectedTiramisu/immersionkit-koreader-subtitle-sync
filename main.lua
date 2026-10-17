@@ -511,11 +511,6 @@ function SubtitleSync:onSubtitleSyncServerEvent(event)
         self:onSubtitleDocumentAvailable(event)
     elseif event.type == "sync" then
         if Session:recordSync(self.session_generation, event) then
-            if event.subtitleIndex == -1
-                    and Session:isDocumentDisplayed(
-                        self, self.session_generation, event.documentId) then
-                self:updateCurrentCueUnderline(event.documentId, -1)
-            end
             self:updateSubtitleControls()
             self:applyPendingSubtitleSync(event.documentId)
         end
@@ -591,7 +586,12 @@ function SubtitleSync:prepareSubtitleNavigation(document_id)
     local playback_state = Session:getPlaybackState(
         self, self.session_generation, document_id)
     if playback_state then
-        self:updateCurrentCueUnderline(document_id, playback_state.subtitleIndex)
+        local subtitle_index = playback_state.subtitleIndex
+        if subtitle_index < 0 then
+            subtitle_index = Session:getNavigationSubtitleIndex(
+                self, self.session_generation, document_id) or -1
+        end
+        self:updateCurrentCueUnderline(document_id, subtitle_index)
     end
     self:applyPendingSubtitleSync(document_id)
 end

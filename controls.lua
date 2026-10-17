@@ -235,16 +235,34 @@ function SubtitleSyncControls:getCurrentCueBoxes()
     return boxes
 end
 
+function SubtitleSyncControls:getUnderlineDirtyBox(box)
+    local document = self.reader_ui and self.reader_ui.document
+    local is_vertical = document
+        and document.isVerticalText
+        and document:isVerticalText()
+    local thickness = math.max(1, math.ceil(Size.line.thick))
+    if is_vertical then
+        return Geom:new{
+            x = math.floor(box.x + box.w - Size.line.thick),
+            y = math.floor(box.y),
+            w = thickness,
+            h = math.ceil(box.h),
+        }
+    end
+    return Geom:new{
+        x = math.floor(box.x),
+        y = math.floor(box.y + box.h - 1),
+        w = math.ceil(box.w),
+        h = thickness,
+    }
+end
+
 function SubtitleSyncControls:dirtyCueBoxes(boxes)
     if not (self.reader_ui and self.reader_ui.dialog) then return end
     for _, box in ipairs(boxes or {}) do
         if box.x and box.y and box.w and box.h then
-            UIManager:setDirty(self.reader_ui.dialog, "partial", Geom:new{
-                x = math.floor(box.x) - 2,
-                y = math.floor(box.y) - 2,
-                w = math.ceil(box.w) + 4,
-                h = math.ceil(box.h) + 4,
-            })
+            UIManager:setDirty(self.reader_ui.dialog, "partial",
+                self:getUnderlineDirtyBox(box))
         end
     end
 end
