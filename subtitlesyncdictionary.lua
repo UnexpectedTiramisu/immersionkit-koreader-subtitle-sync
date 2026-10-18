@@ -62,4 +62,43 @@ function SubtitleSyncDictionary:install(dictionary_class, notify)
     return true
 end
 
+-- Install on the reader instance, preserving other plugins' wrappers.
+function SubtitleSyncDictionary:installHighlight(highlight, notify)
+    if not highlight or highlight.subtitlesync_selection_hooks_installed then return false end
+    notify = notify or defaultNotify
+    for _, method in ipairs({ "onHold", "highlightWordAtCoordinates" }) do
+        local original = highlight[method]
+        if original then
+            highlight[method] = function(widget, ...)
+                local results = pack(original(widget, ...))
+                if results[1] and widget.is_word_selection and widget.selected_text then
+                    notify("SubtitleSyncWordSelected", widget)
+                end
+                return unpack(results, 1, results.n)
+            end
+        end
+    end
+    -- Japanese word expansion itself may perform expensive dictionary searches.
+    local language = highlight.ui and highlight.ui.languagesupport
+    if language and language.improveWordSelection then
+        local original_improve = language.improveWordSelection
+        language.improveWordSelection = function(widget, selection, ...)
+            if highlight.is_word_selection and highlight.selected_text == selection then
+                notify("SubtitleSyncWordSelected", highlight)
+            end
+            return original_improve(widget, selection, ...)
+        end
+    end
+    local original_clear = highlight.clear
+    highlight.clear = function(widget, ...)
+        local results = pack(original_clear(widget, ...))
+        if not widget.selected_text or not widget.is_word_selection then
+            notify("SubtitleSyncSelectionCleared", widget)
+        end
+        return unpack(results, 1, results.n)
+    end
+    highlight.subtitlesync_selection_hooks_installed = true
+    return true
+end
+
 return SubtitleSyncDictionary

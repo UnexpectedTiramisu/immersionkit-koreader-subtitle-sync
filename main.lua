@@ -30,6 +30,7 @@ local SubtitleSync = WidgetContainer:extend{
 function SubtitleSync:init()
     self.is_closing = false
     DictionaryHooks:install()
+    DictionaryHooks:installHighlight(self.ui.highlight)
     self.settings = G_reader_settings:readSetting(self.settings_key, self.default_settings)
     if self.ui.document and self:isSubtitleSyncDocument(self.ui.document.file) then
         self:excludeDocumentFromStatistics(self.ui.document)
@@ -396,7 +397,7 @@ function SubtitleSync:sendDictionaryPlaybackCommand(command)
     if not command or command == false then return command ~= nil end
     local connection = self:getConnection()
     if not connection then return false end
-    local queued, queue_err = connection:queueCommand(command)
+    local queued, queue_err = connection:queueCommand(command, nil, command == "pause")
     if not queued then
         Status:error(self, self.session_generation,
             "dictionary_" .. command,
@@ -470,6 +471,7 @@ end
 
 function SubtitleSync:updateDictionaryWindows(window_count, allow_play)
     if not self:isActiveSubtitleReader() then return false end
+    if self.dictionary_selection_pending then window_count = math.max(1, window_count) end
     local command, update_err = Session:updateDictionaryWindowCount(
         self, self.session_generation, window_count, allow_play)
     if command == nil then
@@ -491,7 +493,20 @@ function SubtitleSync:reconcileDictionaryWindows()
         self.settings.auto_resume_after_dictionary == true)
 end
 
+function SubtitleSync:onSubtitleSyncWordSelected(highlight)
+    if not self:isActiveSubtitleReader() or highlight ~= self.ui.highlight then return end
+    self.dictionary_selection_pending = true
+    self:updateDictionaryWindows(DictionaryHooks:getWindowCount(), false)
+end
+
+function SubtitleSync:onSubtitleSyncSelectionCleared(highlight)
+    if highlight ~= self.ui.highlight or not self.dictionary_selection_pending then return end
+    self.dictionary_selection_pending = false
+    self:onDictionaryWindowClosed(nil, DictionaryHooks:getWindowCount())
+end
+
 function SubtitleSync:onDictionaryWindowOpened(_, window_count)
+    self.dictionary_selection_pending = false
     self:updateDictionaryWindows(window_count, false)
 end
 

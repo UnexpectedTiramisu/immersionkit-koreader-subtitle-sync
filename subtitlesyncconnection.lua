@@ -294,11 +294,16 @@ function SubtitleSyncConnection:start()
     end
 end
 
-function SubtitleSyncConnection:queueCommand(command, argument)
+function SubtitleSyncConnection:queueCommand(command, argument, flush_immediately)
     if not self:_isActive() then return nil, "connection is not active" end
     local ok, err = self.protocol:queueCommand(self.generation, command, argument)
     if not ok then return nil, err.message end
     if self.state == "connected" then
+        -- Dictionary lookup may block the UI loop: try sending before it starts.
+        -- The socket is nonblocking; partial writes still finish in the poll loop.
+        if flush_immediately and not self:_flushOutgoing() then
+            return nil, "could not flush command"
+        end
         self:_schedulePoll()
     end
     return true
